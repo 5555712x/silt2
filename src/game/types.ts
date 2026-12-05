@@ -304,6 +304,7 @@ export interface CameraState {
 
 export enum GameLifecyclePhase {
   LOADING = 'LOADING',
+  START_SCREEN = 'START_SCREEN',
   PLAYING = 'PLAYING',
   DAY_TRANSITION = 'DAY_TRANSITION',
   ENDED = 'ENDED',
@@ -331,6 +332,8 @@ export interface HudSnapshot {
   audioEnabled: boolean;
   isImmersionMode: boolean;
   isMapFullscreen: boolean;
+  startScreenFadeAlpha: number;
+  isStartingGame: boolean;
   resourceProgress: {
     ready: boolean;
     percent: number;

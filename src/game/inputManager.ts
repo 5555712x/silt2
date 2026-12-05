@@ -22,6 +22,7 @@ export interface InputActionCallbacks {
   onToggleMap?: () => void;
   onCloseMap?: () => void;
   onTriggerPulse?: () => void;
+  onTripleTapCanvas?: () => void;
 }
 
 export class InputManager {
@@ -30,6 +31,10 @@ export class InputManager {
   private canvas: HTMLCanvasElement;
   private callbacks: InputActionCallbacks;
   private bound = false;
+  private pointerDownTime = 0;
+  private pointerDownX = 0;
+  private pointerDownY = 0;
+  private recentCanvasTaps: Array<{ time: number; x: number; y: number }> = [];
 
   constructor(canvas: HTMLCanvasElement, callbacks: InputActionCallbacks) {
     this.canvas = canvas;
@@ -141,9 +146,35 @@ export class InputManager {
     this.pointer.y = e.clientY;
     this.pointer.active = true;
     this.pointer.isDown = true;
+    if (e.button === 0 || e.pointerType !== 'mouse') {
+      this.pointerDownTime = performance.now();
+      this.pointerDownX = e.clientX;
+      this.pointerDownY = e.clientY;
+    }
   };
 
-  private handlePointerUp = (): void => {
+  private handlePointerUp = (e: PointerEvent): void => {
+    const wasDown = this.pointer.isDown;
     this.pointer.isDown = false;
+    if (!wasDown || e.target !== this.canvas) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+
+    const now = performance.now();
+    const pressDuration = now - this.pointerDownTime;
+    const moveDist = Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY);
+    if (pressDuration <= 240 && moveDist <= 24) {
+      this.recentCanvasTaps = this.recentCanvasTaps.filter((t) => now - t.time <= 650);
+      if (this.recentCanvasTaps.length > 0) {
+        const first = this.recentCanvasTaps[0];
+        if (Math.hypot(e.clientX - first.x, e.clientY - first.y) > 28) {
+          this.recentCanvasTaps = [];
+        }
+      }
+      this.recentCanvasTaps.push({ time: now, x: e.clientX, y: e.clientY });
+      if (this.recentCanvasTaps.length >= 3) {
+        this.recentCanvasTaps = [];
+        this.callbacks.onTripleTapCanvas?.();
+      }
+    }
   };
 }

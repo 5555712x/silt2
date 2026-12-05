@@ -17,6 +17,19 @@ interface LogEntry {
   text: string;
 }
 
+type StartOptionId = 'start' | 'intro';
+
+interface StartMenuOption {
+  id: StartOptionId;
+  label: string;
+  caption: string;
+}
+
+const START_MENU_OPTIONS: StartMenuOption[] = [
+  { id: 'start', label: '開始遊戲', caption: '潛入深淵' },
+  { id: 'intro', label: '遊戲介紹', caption: '操控與生態指南' },
+];
+
 const INITIAL_HUD: HudSnapshot = {
   phase: GameLifecyclePhase.LOADING,
   biomeName: '珊瑚微光區',
@@ -39,6 +52,8 @@ const INITIAL_HUD: HudSnapshot = {
   audioEnabled: false,
   isImmersionMode: false,
   isMapFullscreen: false,
+  startScreenFadeAlpha: 0,
+  isStartingGame: false,
   resourceProgress: {
     ready: false,
     percent: 0,
@@ -64,8 +79,11 @@ export default function App() {
   const bottomStaminaRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<SiltGameEngine | null>(null);
   const nextLogIdRef = useRef<number>(2);
+  const startOptionRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const minimapClickTimesRef = useRef<number[]>([]);
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [introOpen, setIntroOpen] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([
     { id: 1, text: '[黯海] 生命脆弱且有限，注意體力分配與深淵威脅' },
   ]);
@@ -73,6 +91,16 @@ export default function App() {
     show: false,
     text: '已退出沉浸模式（按 O 再次進入）',
   });
+
+  useEffect(() => {
+    const handleEscIntro = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        setIntroOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleEscIntro);
+    return () => window.removeEventListener('keydown', handleEscIntro);
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -100,6 +128,21 @@ export default function App() {
           bottomStaminaRef.current.style.opacity = exhausted ? '0.45' : '1';
         }
       },
+      onStartScreenLightUpdate: (lampX, lampY, headAngle) => {
+        for (const opt of START_MENU_OPTIONS) {
+          const btn = startOptionRefs.current[opt.id];
+          if (!btn) continue;
+          const rect = btn.getBoundingClientRect();
+          const cx = rect.left + rect.width * 0.45;
+          const cy = rect.top + rect.height * 0.5;
+          const angToBtn = Math.atan2(cy - lampY, cx - lampX);
+          let diff = angToBtn - headAngle;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          const lit = Math.max(0, Math.min(1, 1 - Math.max(0, Math.abs(diff) - 0.1) / 0.28));
+          btn.style.setProperty('--lit', lit.toFixed(3));
+        }
+      },
     });
 
     engineRef.current = engine;
@@ -123,7 +166,34 @@ export default function App() {
     engineRef.current?.resetWorld();
   };
 
+  const handleStartMenuOption = (id: StartOptionId) => {
+    if (hud.isStartingGame) return;
+    if (id === 'start') {
+      setIntroOpen(false);
+      engineRef.current?.startGameFromMenu();
+    } else if (id === 'intro') {
+      setIntroOpen(true);
+    }
+  };
+
+  const handleMinimapClick = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const now = performance.now();
+    const recent = minimapClickTimesRef.current.filter((t) => now - t <= 650);
+    recent.push(now);
+    minimapClickTimesRef.current = recent;
+    if (recent.length >= 3) {
+      minimapClickTimesRef.current = [];
+      engine.toggleImmersionMode();
+      return;
+    }
+    engine.toggleMapFullscreen();
+  };
+
   const emblemSrc = engineRef.current?.resources.getImage('diverEmblem')?.src;
+  const isGameplayVisible =
+    hud.phase !== GameLifecyclePhase.LOADING && hud.phase !== GameLifecyclePhase.START_SCREEN;
 
   return (
     <>
@@ -154,6 +224,82 @@ export default function App() {
         </div>
       )}
 
+      {hud.phase === GameLifecyclePhase.START_SCREEN && (
+        <div
+          id="startScreenOverlay"
+          className={hud.isStartingGame ? 'fading-out' : ''}
+          style={{ opacity: hud.isStartingGame ? Math.max(0, 1 - hud.startScreenFadeAlpha * 1.4) : 1 }}
+        >
+          <div className="start-title-block">
+            <h1 className="start-title-en">SILT</h1>
+            <p className="start-title-zh">黯海深淵淨化</p>
+          </div>
+          <nav className="start-menu-list" aria-label="開始選單">
+            {START_MENU_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                ref={(el) => {
+                  startOptionRefs.current[opt.id] = el;
+                }}
+                type="button"
+                className="start-menu-btn"
+                onClick={() => handleStartMenuOption(opt.id)}
+              >
+                <span className="start-menu-label">{opt.label}</span>
+                <span className="start-menu-caption">{opt.caption}</span>
+              </button>
+            ))}
+          </nav>
+          <div className="start-hint-footer">移動滑鼠以頭燈照亮選項</div>
+        </div>
+      )}
+
+      {hud.phase === GameLifecyclePhase.START_SCREEN && introOpen && (
+        <div
+          id="introModalBackdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="introModalTitle"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIntroOpen(false);
+          }}
+        >
+          <div className="intro-card">
+            <h2 id="introModalTitle">遊戲介紹</h2>
+            <p className="intro-card-sub">SILT 美學生態模擬沙盒</p>
+            <div className="intro-section">
+              <h3>探索與淨化</h3>
+              <p>
+                你將在黑白微光的深淵海底穿梭四大生態區（珊瑚礁區、淺海區、深海區、洞穴區），藉由頭燈光束探路並回收沉沒殘骸，讓黯海重現微光。
+              </p>
+            </div>
+            <div className="intro-section">
+              <h3>操控方式</h3>
+              <ul>
+                <li>WASD / 方向鍵，或按住滑鼠游標引導潛水員游動（拉遠自動衝刺）</li>
+                <li>Shift：消耗體力加速推進</li>
+                <li>空白鍵：釋放靈光脈衝震懾威脅生物</li>
+                <li>M 或點擊小地圖：開啟 / 關閉全屏海圖</li>
+                <li>O 或連續點擊三下：切換沉浸模式</li>
+              </ul>
+            </div>
+            <div className="intro-section">
+              <h3>生存法則</h3>
+              <ul>
+                <li>連續 15 秒未受傷害將緩慢恢復生命，中途受傷則重置計時。</li>
+                <li>每日結束時已收集的殘骸會保留至隔天（死亡則重置世界）。</li>
+                <li>洞穴最深處潛伏著「深淵巨魚」，切勿輕易落入其巨口之中。</li>
+              </ul>
+            </div>
+            <div className="intro-close-wrap">
+              <button id="introCloseBtn" type="button" onClick={() => setIntroOpen(false)}>
+                返回
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div
         id="immersionToast"
         className={toast.show ? 'show' : ''}
@@ -162,7 +308,7 @@ export default function App() {
         {toast.text}
       </div>
 
-      <div id="topHud" className="hud-panel">
+      <div id="topHud" className="hud-panel" style={{ display: isGameplayVisible ? undefined : 'none' }}>
         <div className="stat-item">
           <span className="stat-label">目前海域</span>
           <span id="biomeText" className="stat-val">
@@ -221,7 +367,7 @@ export default function App() {
         </div>
       </div>
 
-      <div id="bottomStaminaTrack" aria-hidden="true">
+      <div id="bottomStaminaTrack" aria-hidden="true" style={{ display: isGameplayVisible ? undefined : 'none' }}>
         <div
           ref={bottomStaminaRef}
           id="bottomStaminaBar"
@@ -232,7 +378,7 @@ export default function App() {
         />
       </div>
 
-      <div id="apiPanel" className="hud-panel">
+      <div id="apiPanel" className="hud-panel" style={{ display: isGameplayVisible ? undefined : 'none' }}>
         <h3>
           <span>黯海生態沙盒</span>
           <span id="entityCount" style={{ fontSize: '11px', color: '#9ca3af' }}>
@@ -329,10 +475,10 @@ export default function App() {
         </div>
       </div>
 
-      <div id="helpHint" className="hud-panel">
+      <div id="helpHint" className="hud-panel" style={{ display: isGameplayVisible ? undefined : 'none' }}>
         <div>
           <kbd>WASD</kbd> / <kbd>方向鍵</kbd> 潛航　<kbd>Shift</kbd> 消耗體力推進　
-          <kbd>空白鍵</kbd> 靈光脈衝震懾　<kbd>M</kbd> 全屏地圖　<kbd>O</kbd> 沉浸模式
+          <kbd>空白鍵</kbd> 靈光脈衝震懾　<kbd>M</kbd> / 點擊小地圖 全屏地圖　<kbd>O</kbd> / 連點三下 沉浸模式
         </div>
         <div>
           連續 15 秒未受傷害會緩慢回血，中途受傷則中斷；頭燈光束照亮深淵，電鰻蟲魚怕光但發現獵物後會窮追不捨。
@@ -343,6 +489,9 @@ export default function App() {
         ref={miniWrapRef}
         id="minimapWrap"
         className={`hud-panel${hud.isMapFullscreen ? ' fullscreen-map' : ''}`}
+        style={{ display: isGameplayVisible ? undefined : 'none' }}
+        onClick={handleMinimapClick}
+        title="點擊開啟全屏海圖｜連點三下切換沉浸模式"
       >
         <canvas
           ref={miniCanvasRef}
@@ -355,7 +504,7 @@ export default function App() {
             深淵全屏海圖（白箭頭：潛水員　紅點：深淵巨魚　灰點：殘骸　微點：小魚　亮點：警戒/狩獵生物）
           </span>
           <span>
-            按 <kbd>M</kbd> 或 <kbd>Esc</kbd> 關閉
+            按 <kbd>M</kbd>、<kbd>Esc</kbd> 或點擊地圖關閉
           </span>
         </div>
       </div>

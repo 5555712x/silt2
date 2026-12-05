@@ -66,6 +66,7 @@ export interface EngineCallbacks {
   onLog: (line: string) => void;
   onImmersionToast: (show: boolean, text?: string) => void;
   onBottomStaminaDirect?: (pct: number, exhausted: boolean) => void;
+  onStartScreenLightUpdate?: (lampX: number, lampY: number, headAngle: number) => void;
 }
 
 export class SiltGameEngine {
@@ -111,6 +112,7 @@ export class SiltGameEngine {
   private currentDay = 1;
   private dayElapsedSeconds = 0;
   private yesterdayCleanedCount = 0;
+  private todayCleanedCount = 0;
   private isDayTransitioning = false;
   private dayTransitionTimer: number | null = null;
   private dayTransitionHideTimer: number | null = null;
@@ -120,6 +122,16 @@ export class SiltGameEngine {
   private isMapFullscreen = false;
   private dayTransitionState = { active: false, title: 'DAY 2', subtitle: '' };
   private endModalState = { open: false, isVictory: false, title: '', subtitle: '' };
+
+  // 開始介面演出與漸黑轉場狀態
+  private startScreenMotes: AmbientMote[] = [];
+  private startScreenCreatures: WildlifeEntity[] = [];
+  private startDiverHeadAngle = -0.36;
+  private startDiverBodyAngle = -0.16;
+  private startDiverSwimPhase = 0;
+  private isStartingGame = false;
+  private startFadeAlpha = 0;
+  private gameplayFadeInAlpha = 0;
 
   // 深淵巨魚吞噬演出狀態（先閉合巨口 -> 畫面漸漸變黑 -> 再顯示 DEAD）
   private isSwallowDying = false;
@@ -192,8 +204,16 @@ export class SiltGameEngine {
           this.abyssAudio.init();
         }
       },
-      onToggleImmersion: () => this.setImmersionMode(),
-      onToggleMap: () => this.toggleMapFullscreen(),
+      onToggleImmersion: () => {
+        if (this.phase === GameLifecyclePhase.PLAYING || this.phase === GameLifecyclePhase.ENDED) {
+          this.setImmersionMode();
+        }
+      },
+      onToggleMap: () => {
+        if (this.phase === GameLifecyclePhase.PLAYING) {
+          this.toggleMapFullscreen();
+        }
+      },
       onCloseMap: () => {
         if (this.isMapFullscreen) {
           this.toggleMapFullscreen(false);
@@ -202,6 +222,11 @@ export class SiltGameEngine {
       onTriggerPulse: () => {
         if (!this.gameEnded && this.phase === GameLifecyclePhase.PLAYING) {
           this.triggerPulse(false);
+        }
+      },
+      onTripleTapCanvas: () => {
+        if (this.phase === GameLifecyclePhase.PLAYING && !this.gameEnded) {
+          this.setImmersionMode();
         }
       },
     });
@@ -244,13 +269,24 @@ export class SiltGameEngine {
     if (this.isDestroyed) return;
 
     this.renderer.syncResources(this.resources, this.ctx);
-    this.initWorld(false);
-    this.phase = GameLifecyclePhase.PLAYING;
+    this.initStartScreenScene();
+    this.initWorld(false, false);
+    this.phase = GameLifecyclePhase.START_SCREEN;
     this.resourceProgress = { ready: true, percent: 100, currentKey: 'ready' };
     this.emitHud(true);
 
     this.lastTimestamp = performance.now();
     this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  startGameFromMenu(): void {
+    if (this.phase !== GameLifecyclePhase.START_SCREEN || this.isStartingGame) return;
+    if (!this.abyssAudio.initialized) {
+      this.abyssAudio.init();
+    }
+    this.isStartingGame = true;
+    this.startFadeAlpha = 0;
+    this.emitHud(true);
   }
 
   /**
@@ -357,6 +393,7 @@ export class SiltGameEngine {
     this.currentDay = 1;
     this.dayElapsedSeconds = 0;
     this.yesterdayCleanedCount = 0;
+    this.todayCleanedCount = 0;
     this.isDayTransitioning = false;
     if (this.dayTransitionTimer !== null) {
       clearTimeout(this.dayTransitionTimer);
@@ -367,7 +404,7 @@ export class SiltGameEngine {
       this.dayTransitionHideTimer = null;
     }
     this.dayTransitionState = { active: false, title: 'DAY 1', subtitle: '' };
-    this.initWorld(false);
+    this.initWorld(false, false);
     this.phase = GameLifecyclePhase.PLAYING;
     this.logApi('深淵世界已重置（DAY 1 · 00:00）');
     this.emitHud(true);
@@ -421,13 +458,16 @@ export class SiltGameEngine {
     }
   }
 
-  private initWorld(forceRegenerate = false): void {
+  private initWorld(forceRegenerate = false, preserveTrash = false): void {
     const spawnX = 4224;
     const spawnY = WORLD.height * 0.34;
 
     this.particles = [];
     this.pulses = [];
-    this.cleanedTrashCount = 0;
+    if (!preserveTrash) {
+      this.cleanedTrashCount = 0;
+      this.todayCleanedCount = 0;
+    }
     this.gameEnded = false;
     this.renderer.resetLightingCache();
     this.minnowRespawnTimer = 60;
@@ -439,7 +479,7 @@ export class SiltGameEngine {
     this.cavernPillars = worldData.cavernPillars;
     this.backgroundRelics = worldData.backgroundRelics;
     this.ambientMotes = worldData.ambientMotes;
-    if (forceRegenerate || this.trashItems.length === 0) {
+    if (!preserveTrash || forceRegenerate || this.trashItems.length === 0) {
       this.trashItems = worldData.trashItems;
       this.totalInitialTrash = worldData.totalInitialTrash;
     }
@@ -470,6 +510,11 @@ export class SiltGameEngine {
     this.leviathanDomainGroanCooldown = 0;
   }
 
+  toggleImmersionMode(forceState: boolean | null = null): void {
+    if (this.phase !== GameLifecyclePhase.PLAYING && this.phase !== GameLifecyclePhase.ENDED) return;
+    this.setImmersionMode(forceState);
+  }
+
   private setImmersionMode(forceState: boolean | null = null): void {
     const nextState = typeof forceState === 'boolean' ? forceState : !this.isImmersionMode;
     this.isImmersionMode = nextState;
@@ -497,8 +542,8 @@ export class SiltGameEngine {
     this.emitHud(true);
   }
 
-  private toggleMapFullscreen(forceState: boolean | null = null): void {
-    if (this.isImmersionMode) return;
+  toggleMapFullscreen(forceState: boolean | null = null): void {
+    if (this.phase !== GameLifecyclePhase.PLAYING || this.isImmersionMode) return;
     this.isMapFullscreen = typeof forceState === 'boolean' ? forceState : !this.isMapFullscreen;
     this.emitHud(true);
     requestAnimationFrame(() => {
@@ -856,6 +901,7 @@ export class SiltGameEngine {
       }
       if (d < this.diver.radius + t.radius + 6 && !this.gameEnded && !this.isSwallowDying) {
         this.cleanedTrashCount += 1;
+        this.todayCleanedCount += 1;
         this.abyssAudio.playPickupSound();
         this.diver.stamina = Math.min(this.diver.maxStamina, this.diver.stamina + 12);
         this.spawnParticles(t.x, t.y, '#f9fafb', 12, 95);
@@ -2398,7 +2444,8 @@ export class SiltGameEngine {
 
     const completedDay = this.currentDay;
     const upcomingDay = completedDay + 1;
-    this.yesterdayCleanedCount = this.cleanedTrashCount;
+    this.yesterdayCleanedCount = this.todayCleanedCount;
+    this.todayCleanedCount = 0;
     this.currentDay = upcomingDay;
     this.dayElapsedSeconds = 0;
 
@@ -2421,11 +2468,11 @@ export class SiltGameEngine {
         this.emitHud(true);
         return;
       }
-      this.initWorld(false);
+      this.initWorld(false, true);
       this.dayTransitionState = {
         active: true,
         title: `DAY ${upcomingDay}`,
-        subtitle: `即將邁入 DAY ${upcomingDay} · 海洋已重置 · 昨日淨化 ${this.yesterdayCleanedCount} 件`,
+        subtitle: `即將邁入 DAY ${upcomingDay} · 海洋已重置（已保留殘骸進度）· 昨日淨化 ${this.yesterdayCleanedCount} 件`,
       };
       this.emitHud(true);
 
@@ -2636,7 +2683,7 @@ export class SiltGameEngine {
       particles: this.particles,
       pulses: this.pulses,
       abyssAudio: this.abyssAudio,
-      swallowFadeAlpha: this.swallowFadeAlpha,
+      swallowFadeAlpha: Math.max(this.swallowFadeAlpha, this.gameplayFadeInAlpha),
       suppressDeathFilter: this.isSwallowDying || (this.gameEnded && this.swallowFadeAlpha > 0),
       swallowFocusPoint: this.isSwallowDying ? this.swallowFocusPoint : null,
     });
@@ -2698,6 +2745,8 @@ export class SiltGameEngine {
       audioEnabled: this.abyssAudio.enabled,
       isImmersionMode: this.isImmersionMode,
       isMapFullscreen: this.isMapFullscreen,
+      startScreenFadeAlpha: this.startFadeAlpha,
+      isStartingGame: this.isStartingGame,
       resourceProgress: { ...this.resourceProgress },
       dayTransition: { ...this.dayTransitionState },
       endModal: { ...this.endModalState },
@@ -2718,6 +2767,177 @@ export class SiltGameEngine {
     this.resizeCanvas();
   };
 
+  private initStartScreenScene(): void {
+    const screenW = Math.max(800, window.innerWidth || 1280);
+    const screenH = Math.max(600, window.innerHeight || 720);
+
+    this.startScreenMotes = [];
+    for (let i = 0; i < 56; i++) {
+      this.startScreenMotes.push({
+        x: randRange(0, screenW),
+        y: randRange(0, screenH),
+        r: randRange(0.8, 2.2),
+        alpha: randRange(0.12, 0.48),
+        driftPhase: randRange(0, Math.PI * 2),
+        speedY: randRange(-14, -4),
+      });
+    }
+
+    this.startScreenCreatures = [];
+    const styles: MinnowStyle[] = ['streamlined', 'striped', 'finny'];
+    for (let i = 0; i < 20; i++) {
+      const goingRight = i % 2 === 0;
+      const ang = goingRight ? randRange(-0.18, 0.18) : Math.PI + randRange(-0.18, 0.18);
+      const m = createMinnow(
+        randRange(0, screenW),
+        randRange(screenH * 0.1, screenH * 0.78),
+        styles[i % styles.length],
+        this.globalTime,
+        ang,
+        false
+      );
+      const spd = randRange(24, 52);
+      m.vx = Math.cos(ang) * spd;
+      m.vy = Math.sin(ang) * spd;
+      m.facingAngle = ang;
+      this.startScreenCreatures.push(m);
+    }
+
+    for (let j = 0; j < 3; j++) {
+      const jf = createJellyfish(
+        screenW * (0.28 + j * 0.27),
+        screenH * (0.24 + (j % 2) * 0.28),
+        undefined,
+        -Math.PI * 0.5 + randRange(-0.35, 0.35)
+      );
+      jf.sizeScale = randRange(0.75, 1.05);
+      this.startScreenCreatures.push(jf);
+    }
+
+    this.startDiverHeadAngle = -0.36;
+    this.startDiverBodyAngle = -0.16;
+    this.startDiverSwimPhase = 0;
+    this.isStartingGame = false;
+    this.startFadeAlpha = 0;
+  }
+
+  private getStartDiverGeometry(): {
+    screenW: number;
+    screenH: number;
+    diverX: number;
+    diverY: number;
+    diverScale: number;
+    lampOriginX: number;
+    lampOriginY: number;
+  } {
+    const screenW = Math.max(1, window.innerWidth);
+    const screenH = Math.max(1, window.innerHeight);
+    const diverScale = clamp(Math.min(screenW, screenH) / 560, 1.15, 1.55);
+    const diverX = clamp(screenW * 0.14, 88, 220);
+    const diverY =
+      clamp(screenH * 0.79, screenH - 220, screenH - 92) + Math.sin(this.globalTime * 1.75) * 6;
+    const headCenterX = diverX + Math.cos(this.startDiverBodyAngle) * 11 * diverScale;
+    const headCenterY = diverY + Math.sin(this.startDiverBodyAngle) * 11 * diverScale;
+    const lampOriginX = headCenterX + Math.cos(this.startDiverHeadAngle) * 8 * diverScale;
+    const lampOriginY = headCenterY + Math.sin(this.startDiverHeadAngle) * 8 * diverScale;
+    return { screenW, screenH, diverX, diverY, diverScale, lampOriginX, lampOriginY };
+  }
+
+  private updateStartScreen(dt: number): void {
+    this.globalTime += dt;
+    this.startDiverSwimPhase += dt * 2.8;
+
+    const geom = this.getStartDiverGeometry();
+    const { screenW, screenH } = geom;
+
+    for (const m of this.startScreenMotes) {
+      m.y += m.speedY * dt;
+      m.x += Math.sin(this.globalTime * 0.8 + m.driftPhase) * 9 * dt;
+      if (m.y < -8) m.y = screenH + 8;
+      if (m.x < -8) m.x = screenW + 8;
+      else if (m.x > screenW + 8) m.x = -8;
+    }
+
+    for (const c of this.startScreenCreatures) {
+      if (c.kind === 'minnow') {
+        c.swimPhase += dt * (c.swimFreq || 10);
+        c.x += c.vx * dt;
+        c.y += (c.vy + Math.sin(this.globalTime * 1.5 + c.swimPhase * 0.1) * 7) * dt;
+        if (c.x < -60) c.x = screenW + 60;
+        else if (c.x > screenW + 60) c.x = -60;
+        if (c.y < 30) c.y = screenH * 0.82;
+        else if (c.y > screenH * 0.85) c.y = 40;
+        c.facingAngle = Math.atan2(c.vy, c.vx);
+      } else if (c.kind === 'jellyfish') {
+        c.pulsePhase += dt * c.pulseSpeed;
+        const pulseThrust = Math.max(0.18, Math.sin(c.pulsePhase) * 0.75 + 0.55);
+        c.bellStretch = Math.sin(c.pulsePhase);
+        c.x += Math.cos(c.facingAngle) * 14 * pulseThrust * dt + Math.sin(this.globalTime * 0.5 + c.spotSeed) * 4 * dt;
+        c.y += Math.sin(c.facingAngle) * 14 * pulseThrust * dt;
+        if (c.y < -80) c.y = screenH + 70;
+        if (c.x < -80) c.x = screenW + 70;
+        else if (c.x > screenW + 80) c.x = -70;
+      }
+    }
+
+    const headCenterX = geom.diverX + Math.cos(this.startDiverBodyAngle) * 11 * geom.diverScale;
+    const headCenterY = geom.diverY + Math.sin(this.startDiverBodyAngle) * 11 * geom.diverScale;
+    const targetHeadAngle = this.input.pointer.active
+      ? Math.atan2(this.input.pointer.y - headCenterY, this.input.pointer.x - headCenterX)
+      : -0.34 + Math.sin(this.globalTime * 0.45) * 0.06;
+
+    const headDiff = normalizeAngle(targetHeadAngle - this.startDiverHeadAngle);
+    this.startDiverHeadAngle = normalizeAngle(
+      this.startDiverHeadAngle + headDiff * Math.min(1, dt * 10.5)
+    );
+
+    const targetBodyAngle = clamp(this.startDiverHeadAngle * 0.22, -0.32, 0.24);
+    this.startDiverBodyAngle += (targetBodyAngle - this.startDiverBodyAngle) * Math.min(1, dt * 4.5);
+
+    const updatedGeom = this.getStartDiverGeometry();
+    this.callbacks.onStartScreenLightUpdate?.(
+      updatedGeom.lampOriginX,
+      updatedGeom.lampOriginY,
+      this.startDiverHeadAngle
+    );
+
+    if (this.isStartingGame) {
+      this.startFadeAlpha = Math.min(1, this.startFadeAlpha + dt / 0.85);
+      if (this.startFadeAlpha >= 1) {
+        this.currentDay = 1;
+        this.dayElapsedSeconds = 0;
+        this.yesterdayCleanedCount = 0;
+        this.todayCleanedCount = 0;
+        this.initWorld(false, false);
+        this.isStartingGame = false;
+        this.startFadeAlpha = 0;
+        this.gameplayFadeInAlpha = 1;
+        this.phase = GameLifecyclePhase.PLAYING;
+        this.emitHud(true);
+      }
+    }
+  }
+
+  private renderStartScreen(): void {
+    const geom = this.getStartDiverGeometry();
+    this.renderer.drawStartScreen(this.canvas, this.ctx, {
+      screenW: geom.screenW,
+      screenH: geom.screenH,
+      globalTime: this.globalTime,
+      diverX: geom.diverX,
+      diverY: geom.diverY,
+      diverScale: geom.diverScale,
+      bodyAngle: this.startDiverBodyAngle,
+      headAngle: this.startDiverHeadAngle,
+      swimPhase: this.startDiverSwimPhase,
+      motes: this.startScreenMotes,
+      creatures: this.startScreenCreatures,
+      fadeAlpha: this.startFadeAlpha,
+      lampOriginX: geom.lampOriginX,
+      lampOriginY: geom.lampOriginY,
+    });
+  }
+
   /**
    * 主遊戲迴圈 (Main Game Loop)：
    *   1. 計算與限制幀間時間差 (dt <= 0.05s)，避免切換分頁導致物理穿透
@@ -2730,7 +2950,14 @@ export class SiltGameEngine {
     this.lastTimestamp = now;
     const dt = clamp(rawDt, 0.001, 0.05);
 
-    if (this.phase !== GameLifecyclePhase.LOADING) {
+    if (this.phase === GameLifecyclePhase.START_SCREEN) {
+      this.updateStartScreen(dt);
+      this.renderStartScreen();
+      this.emitHud(false);
+    } else if (this.phase !== GameLifecyclePhase.LOADING) {
+      if (this.gameplayFadeInAlpha > 0) {
+        this.gameplayFadeInAlpha = Math.max(0, this.gameplayFadeInAlpha - dt * 1.65);
+      }
       this.updateDiver(dt);
       this.updateTrash(dt);
       this.updateWildlife(dt);

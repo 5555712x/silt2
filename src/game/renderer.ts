@@ -2640,4 +2640,380 @@ export class AbyssRenderer {
       }
     }
   }
+
+  /**
+   * 繪製極簡 SILT 美學開始畫面：
+   *   - 深海背景、光柱、極簡海底輪廓與懸浮微塵
+   *   - 海洋中漫遊的小魚與微光水母
+   *   - 左下角潛水員（頭盔面向滑鼠方向轉動並投射頭燈光錐）
+   *   - 黑暗光罩與開始遊戲漸黑轉場遮罩
+   */
+  drawStartScreen(
+    canvas: HTMLCanvasElement,
+    ctx: CanvasRenderingContext2D,
+    params: {
+      screenW: number;
+      screenH: number;
+      globalTime: number;
+      diverX: number;
+      diverY: number;
+      diverScale: number;
+      bodyAngle: number;
+      headAngle: number;
+      swimPhase: number;
+      motes: AmbientMote[];
+      creatures: WildlifeEntity[];
+      fadeAlpha: number;
+      lampOriginX: number;
+      lampOriginY: number;
+    }
+  ): void {
+    const {
+      screenW,
+      screenH,
+      globalTime,
+      diverX,
+      diverY,
+      diverScale,
+      bodyAngle,
+      headAngle,
+      swimPhase,
+      motes,
+      creatures,
+      fadeAlpha,
+      lampOriginX,
+      lampOriginY,
+    } = params;
+
+    ctx.save();
+    // 1. 極簡深海背景漸層
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, screenH);
+    bgGrad.addColorStop(0, '#070b10');
+    bgGrad.addColorStop(0.55, '#040609');
+    bgGrad.addColorStop(1, '#020304');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, screenW, screenH);
+
+    // 2. 極簡上方微弱斜射光柱
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const rayCount = 4;
+    for (let i = 0; i < rayCount; i++) {
+      const topX = screenW * (0.2 + i * 0.22) + Math.sin(globalTime * 0.35 + i * 1.4) * 32;
+      const botX = topX + screenW * 0.14;
+      const topW = 38 + (i % 2) * 20;
+      const botW = 135 + (i % 2) * 40;
+      const alpha = 0.032 + 0.015 * Math.sin(globalTime * 0.5 + i);
+      const rayGrad = ctx.createLinearGradient(topX, 0, botX, screenH * 0.85);
+      rayGrad.addColorStop(0, `rgba(226, 232, 240, ${alpha.toFixed(3)})`);
+      rayGrad.addColorStop(1, 'rgba(226, 232, 240, 0)');
+      ctx.fillStyle = rayGrad;
+      ctx.beginPath();
+      ctx.moveTo(topX - topW, 0);
+      ctx.lineTo(topX + topW, 0);
+      ctx.lineTo(botX + botW, screenH * 0.88);
+      ctx.lineTo(botX - botW, screenH * 0.88);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 3. 極簡海底剪影山脊（左下角潛水員腳下延伸至右側）
+    ctx.fillStyle = '#020203';
+    ctx.beginPath();
+    ctx.moveTo(0, screenH);
+    ctx.lineTo(0, screenH * 0.88);
+    const steps = 12;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const rx = t * screenW;
+      const ridge =
+        screenH * 0.9 -
+        Math.sin(t * Math.PI * 1.6 + 0.4) * 18 -
+        Math.cos(t * Math.PI * 4.2) * 8 -
+        (t < 0.25 ? (0.25 - t) * 48 : 0);
+      ctx.lineTo(rx, ridge);
+    }
+    ctx.lineTo(screenW, screenH);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(229, 231, 235, 0.10)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // 4. 懸浮深海微塵
+    for (const m of motes) {
+      ctx.fillStyle = `rgba(226, 232, 240, ${m.alpha})`;
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 5. 海洋漫遊生物（無害小魚與微光水母）
+    this.drawWildlife(ctx, creatures, 0, 0, globalTime);
+
+    // 6. 左下角潛水員（頭部面向滑鼠）
+    this.drawStartScreenDiver(ctx, diverX, diverY, diverScale, bodyAngle, headAngle, swimPhase);
+
+    // 7. 極簡光影黑暗遮罩與頭燈光束
+    const maskW = Math.max(1, Math.floor(screenW));
+    const maskH = Math.max(1, Math.floor(screenH));
+    if (this.lightMaskCanvas.width !== maskW || this.lightMaskCanvas.height !== maskH) {
+      this.lightMaskCanvas.width = maskW;
+      this.lightMaskCanvas.height = maskH;
+    }
+
+    const beamLen = Math.max(460, Math.hypot(screenW, screenH) * 0.86);
+    const halfCone = 0.27;
+    const beamLeftX = lampOriginX + Math.cos(headAngle - halfCone) * beamLen;
+    const beamLeftY = lampOriginY + Math.sin(headAngle - halfCone) * beamLen;
+    const beamRightX = lampOriginX + Math.cos(headAngle + halfCone) * beamLen;
+    const beamRightY = lampOriginY + Math.sin(headAngle + halfCone) * beamLen;
+
+    this.lightMaskCtx.setTransform(1, 0, 0, 1, 0, 0);
+    this.lightMaskCtx.globalCompositeOperation = 'source-over';
+    this.lightMaskCtx.fillStyle = 'rgba(2, 3, 5, 0.78)';
+    this.lightMaskCtx.fillRect(0, 0, maskW, maskH);
+
+    this.lightMaskCtx.save();
+    this.lightMaskCtx.globalCompositeOperation = 'destination-out';
+
+    // 潛水員周圍微弱光暈
+    const haloR = 148 * diverScale;
+    const haloGrad = this.lightMaskCtx.createRadialGradient(
+      diverX,
+      diverY,
+      16,
+      diverX,
+      diverY,
+      haloR
+    );
+    haloGrad.addColorStop(0, 'rgba(0, 0, 0, 0.96)');
+    haloGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.62)');
+    haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    this.lightMaskCtx.fillStyle = haloGrad;
+    this.lightMaskCtx.beginPath();
+    this.lightMaskCtx.arc(diverX, diverY, haloR, 0, Math.PI * 2);
+    this.lightMaskCtx.fill();
+
+    // 頭燈主光錐穿透黑暗遮罩
+    const coneMaskGrad = this.lightMaskCtx.createRadialGradient(
+      lampOriginX,
+      lampOriginY,
+      6,
+      lampOriginX,
+      lampOriginY,
+      beamLen
+    );
+    coneMaskGrad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+    coneMaskGrad.addColorStop(0.58, 'rgba(0, 0, 0, 0.95)');
+    coneMaskGrad.addColorStop(0.88, 'rgba(0, 0, 0, 0.45)');
+    coneMaskGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    this.lightMaskCtx.fillStyle = coneMaskGrad;
+    this.lightMaskCtx.beginPath();
+    this.lightMaskCtx.moveTo(lampOriginX, lampOriginY);
+    this.lightMaskCtx.lineTo(beamLeftX, beamLeftY);
+    this.lightMaskCtx.arc(
+      lampOriginX,
+      lampOriginY,
+      beamLen,
+      headAngle - halfCone,
+      headAngle + halfCone
+    );
+    this.lightMaskCtx.closePath();
+    this.lightMaskCtx.fill();
+
+    // 水母微光
+    for (const c of creatures) {
+      if (c.kind !== 'jellyfish') continue;
+      const jr = 96;
+      const jGrad = this.lightMaskCtx.createRadialGradient(c.x, c.y, 6, c.x, c.y, jr);
+      jGrad.addColorStop(0, 'rgba(0, 0, 0, 0.9)');
+      jGrad.addColorStop(0.6, 'rgba(0, 0, 0, 0.48)');
+      jGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      this.lightMaskCtx.fillStyle = jGrad;
+      this.lightMaskCtx.beginPath();
+      this.lightMaskCtx.arc(c.x, c.y, jr, 0, Math.PI * 2);
+      this.lightMaskCtx.fill();
+    }
+    this.lightMaskCtx.restore();
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const dpr = canvas.width / Math.max(1, screenW);
+    ctx.drawImage(this.lightMaskCanvas, 0, 0, maskW, maskH, 0, 0, maskW * dpr, maskH * dpr);
+    ctx.restore();
+
+    // 8. 頭燈柔光體積光束 (screen)
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const visBeamGrad = ctx.createRadialGradient(
+      lampOriginX,
+      lampOriginY,
+      4,
+      lampOriginX,
+      lampOriginY,
+      beamLen * 0.92
+    );
+    visBeamGrad.addColorStop(0, 'rgba(241, 245, 249, 0.34)');
+    visBeamGrad.addColorStop(0.45, 'rgba(224, 242, 254, 0.14)');
+    visBeamGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = visBeamGrad;
+    ctx.beginPath();
+    ctx.moveTo(lampOriginX, lampOriginY);
+    ctx.lineTo(beamLeftX, beamLeftY);
+    ctx.arc(
+      lampOriginX,
+      lampOriginY,
+      beamLen * 0.92,
+      headAngle - halfCone,
+      headAngle + halfCone
+    );
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // 9. 開始遊戲時的漸黑轉場遮罩
+    if (fadeAlpha > 0.001) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = `rgba(0, 0, 0, ${clamp(fadeAlpha, 0, 1).toFixed(3)})`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  private drawStartScreenDiver(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    scale: number,
+    bodyAngle: number,
+    headAngle: number,
+    swimPhase: number
+  ): void {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+
+    ctx.save();
+    ctx.rotate(bodyAngle);
+    const kick1 = Math.sin(swimPhase) * 5.2;
+    const kick2 = Math.sin(swimPhase + Math.PI - 0.35) * 5.2;
+    const armSwing = Math.cos(swimPhase) * 2.8;
+
+    const drawLeg = (offsetYLeg: number, kickOffset: number, phaseShift: number): void => {
+      const kneeBend = Math.cos(swimPhase + phaseShift) * 1.8;
+      const hipX = -9;
+      const kneeX = -19.5;
+      const kneeY = offsetYLeg * 1.12 + kickOffset * 0.48 + kneeBend;
+      const ankleX = -29;
+      const ankleY = offsetYLeg * 1.08 + kickOffset;
+      const finFlap = Math.cos(swimPhase + phaseShift + 0.5) * 0.2;
+      const tipX = ankleX - Math.cos(finFlap) * 14.5;
+      const tipY = ankleY - Math.sin(finFlap) * 14.5;
+      const perpX = -Math.sin(finFlap);
+      const perpY = Math.cos(finFlap);
+
+      ctx.beginPath();
+      ctx.moveTo(hipX, offsetYLeg - 2.3);
+      ctx.quadraticCurveTo(kneeX, kneeY - 2.1, ankleX, ankleY - 1.8);
+      ctx.quadraticCurveTo(
+        (ankleX + tipX) * 0.5 + perpX * 4.2,
+        (ankleY + tipY) * 0.5 + perpY * 4.2,
+        tipX,
+        tipY
+      );
+      ctx.quadraticCurveTo(
+        (ankleX + tipX) * 0.5 - perpX * 3.6,
+        (ankleY + tipY) * 0.5 - perpY * 3.6,
+        ankleX,
+        ankleY + 1.8
+      );
+      ctx.quadraticCurveTo(kneeX, kneeY + 2.1, hipX, offsetYLeg + 2.3);
+      ctx.closePath();
+      ctx.fillStyle = this.textures.suitPattern || '#060709';
+      ctx.fill();
+      ctx.strokeStyle = '#e5e7eb';
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+    };
+
+    drawLeg(-3.6, kick1, 0);
+    drawLeg(3.6, kick2, Math.PI);
+
+    // 潛水服軀幹
+    ctx.beginPath();
+    ctx.moveTo(-12, -6.5);
+    ctx.bezierCurveTo(-13, -11.5, -2, -11.5, 2, -6.8);
+    ctx.bezierCurveTo(6.5, -6.8, 9.5, -5.5, 10.5, 0);
+    ctx.bezierCurveTo(9.5, 6.5, 3.5, 8.2, -3.5, 7.6);
+    ctx.bezierCurveTo(-9.5, 7.0, -12.5, 2.5, -12, -6.5);
+    ctx.closePath();
+    ctx.fillStyle = this.textures.suitPattern || '#080a0e';
+    ctx.fill();
+    ctx.strokeStyle = '#e5e7eb';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    // 手臂
+    const elbowX = -5.5 - Math.abs(armSwing) * 0.2;
+    const elbowY = 10.5 + armSwing * 0.5;
+    const handX = -12.5 - Math.abs(armSwing) * 0.3;
+    const handY = 7.8 + armSwing;
+    ctx.strokeStyle = '#060709';
+    ctx.lineWidth = 3.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(2.5, 4.5);
+    ctx.quadraticCurveTo(elbowX, elbowY, handX, handY);
+    ctx.stroke();
+    ctx.strokeStyle = '#f3f4f6';
+    ctx.lineWidth = 1.05;
+    ctx.beginPath();
+    ctx.moveTo(2.5, 5.8);
+    ctx.quadraticCurveTo(elbowX, elbowY + 1.2, handX, handY + 1.2);
+    ctx.stroke();
+
+    // 頭盔繞頸部樞紐轉向滑鼠方向
+    ctx.translate(11, 0);
+    let neckRel = headAngle - bodyAngle;
+    while (neckRel > Math.PI) neckRel -= Math.PI * 2;
+    while (neckRel < -Math.PI) neckRel += Math.PI * 2;
+    ctx.rotate(neckRel);
+
+    const helmetGrad = ctx.createRadialGradient(1, -3, 1.5, 0, 0, 8.5);
+    helmetGrad.addColorStop(0, '#4b5563');
+    helmetGrad.addColorStop(0.55, '#111827');
+    helmetGrad.addColorStop(1, '#030406');
+    ctx.fillStyle = helmetGrad;
+    ctx.strokeStyle = '#f3f4f6';
+    ctx.lineWidth = 1.45;
+    ctx.beginPath();
+    ctx.arc(0, 0, 8.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#d1d5db';
+    ctx.beginPath();
+    ctx.arc(-0.5, -2.5, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#f9fafb';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(3.5, -5.8);
+    ctx.quadraticCurveTo(6.5, -2.5, 5.5, 1.5);
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(7.2, -0.5, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+    ctx.restore();
+  }
 }
