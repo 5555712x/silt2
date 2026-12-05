@@ -1,0 +1,6 @@
+{
+  "name": "黯海深淵淨化 — SILT 美學生態模擬沙盒",
+  "description": "在黑白微光美學的深淵海底探索四大生態區、操控頭燈光影與靈光脈衝、躲避深海變異獵食者並回收沉沒殘骸的生態模擬沙盒遊戲。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
